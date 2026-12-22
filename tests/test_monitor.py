@@ -97,9 +97,109 @@ def test_monthly_clamps_to_a_short_month():
     ]
 
 
-# Not tested: after one clamp the walk continues from the clamped day (Jan 31 -> Feb 28
-# -> Mar 28), where YNAB would post on Mar 31. That's a known bug, left for its own fix;
-# a test here would pin the wrong dates.
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [
+        (31, [(1, 31), (2, 28), (3, 31), (4, 30), (5, 31)]),
+        (30, [(1, 30), (2, 28), (3, 30), (4, 30), (5, 30)]),
+        (29, [(1, 29), (2, 28), (3, 29), (4, 29), (5, 29)]),
+    ],
+)
+def test_monthly_returns_to_its_own_day_after_a_short_month(day, expected):
+    assert monitor._expand_occurrences(
+        date(2026, 1, day), "monthly", date(2026, 1, 1), date(2026, 5, 31)
+    ) == [date(2026, m, d) for m, d in expected]
+
+
+@pytest.mark.parametrize(
+    ("frequency", "next_date", "expected"),
+    [
+        (
+            "everyOtherMonth",
+            date(2026, 12, 31),
+            [date(2026, 12, 31), date(2027, 2, 28), date(2027, 4, 30)],
+        ),
+        (
+            "every3Months",
+            date(2026, 8, 31),
+            [date(2026, 8, 31), date(2026, 11, 30), date(2027, 2, 28)],
+        ),
+        (
+            "every4Months",
+            date(2026, 10, 31),
+            [date(2026, 10, 31), date(2027, 2, 28), date(2027, 6, 30)],
+        ),
+        (
+            "twiceAYear",
+            date(2026, 8, 31),
+            [date(2026, 8, 31), date(2027, 2, 28), date(2027, 8, 31)],
+        ),
+        (
+            "yearly",
+            date(2028, 2, 29),
+            [
+                date(2028, 2, 29),
+                date(2029, 2, 28),
+                date(2030, 2, 28),
+                date(2031, 2, 28),
+                date(2032, 2, 29),
+            ],
+        ),
+    ],
+)
+def test_longer_month_steps_clamp_each_date_on_its_own(frequency, next_date, expected):
+    assert (
+        monitor._expand_occurrences(next_date, frequency, next_date, expected[-1])
+        == expected
+    )
+
+
+def test_a_clamped_next_date_takes_its_day_from_the_first_date():
+    # In February YNAB's next date is already the clamped one; only date_first has the 31.
+    start, end = date(2026, 2, 10), date(2026, 4, 30)
+    assert monitor._expand_occurrences(
+        date(2026, 2, 28), "monthly", start, end, date(2025, 10, 31)
+    ) == [date(2026, 2, 28), date(2026, 3, 31), date(2026, 4, 30)]
+
+
+def test_scheduled_transactions_use_date_first_for_the_day(monkeypatch):
+    class February(monitor.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 2, 10, tzinfo=tz)
+
+    monkeypatch.setattr(monitor, "datetime", February)
+    scheduled = [
+        {
+            "account_id": "a1",
+            "date_first": "2025-10-31",
+            "date_next": "2026-02-28",
+            "frequency": "monthly",
+            "amount": -100000,
+            "payee_name": "Rent",
+        }
+    ]
+    found = monitor.get_scheduled_transactions(scheduled, "a1", date(2026, 4, 30))
+    assert [t["date"] for t in found] == [
+        date(2026, 2, 28),
+        date(2026, 3, 31),
+        date(2026, 4, 30),
+    ]
+
+
+def test_a_rescheduled_next_date_keeps_its_own_day():
+    # The first date is on another day entirely: the schedule was moved to the 28th.
+    start, end = date(2026, 2, 10), date(2026, 4, 30)
+    assert monitor._expand_occurrences(
+        date(2026, 2, 28), "monthly", start, end, date(2025, 10, 5)
+    ) == [date(2026, 2, 28), date(2026, 3, 28), date(2026, 4, 28)]
+
+
+def test_twice_a_month_takes_a_clamped_day_from_the_first_date():
+    start, end = date(2026, 2, 20), date(2026, 3, 31)
+    assert monitor._expand_occurrences(
+        date(2026, 2, 28), "twiceAMonth", start, end, date(2026, 1, 30)
+    ) == [date(2026, 2, 28), date(2026, 3, 15), date(2026, 3, 30)]
 
 
 def test_next_date_before_window_start_is_skipped():

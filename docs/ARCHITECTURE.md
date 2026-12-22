@@ -65,9 +65,10 @@ today and the end date, inclusive:
 - `daily`, `weekly`, `everyOtherWeek`, `every4Weeks`: fixed steps of days or weeks.
 - `monthly`, `everyOtherMonth`, `every3Months`, `every4Months`, `twiceAYear`, `yearly`,
   `everyOtherYear`: steps of months by `_add_months`, which clamps to the last day of a shorter
-  month. Each step starts from the previous, clamped date, so a 31st drifts after February
-  (Jan 31, Feb 28, Mar 28); issue #12.
-- `twiceAMonth`: approximated as two days a month, the next date's day and that day + 15
+  month. Each date is counted from the next date and clamped on its own (Jan 31, Feb 28,
+  Mar 31). In a short month YNAB's `date_next` may itself be the clamped one, so the day of
+  the month comes from `date_first` when `date_next` is what it clamps to (`_anchor_day`).
+- `twiceAMonth`: approximated as two days a month, that same day and that day + 15
   (or − 15 if it's after the 15th), clamped to each month's length. It starts a month back,
   so it can also give a date between today and `date_next`.
 - `never`, or a frequency it doesn't know: one occurrence, if it falls in the window.
