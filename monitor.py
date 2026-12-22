@@ -572,40 +572,49 @@ def get_account_balance(account_id):
     return balance, account["name"]
 
 
-def _add_months(d, months):
-    """Add months to a date, clamping to the last day of the target month."""
+def _add_months(d, months, day=None):
+    """Add months to a date, landing on `day` (d's own day if not given), clamped to the
+    last day of the target month."""
     month = d.month - 1 + months
     year = d.year + month // 12
     month = month % 12 + 1
-    day = min(d.day, calendar.monthrange(year, month)[1])
-    return date(year, month, day)
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, min(day or d.day, last_day))
 
 
-def _expand_occurrences(next_date, frequency, start, end):
+def _anchor_day(next_date, first_date):
+    """The day of the month a month-based recurrence falls on.
+
+    A next date at the end of a short month may be a clamped one: Feb 28 for a schedule
+    that started on Jan 31. The first date still has the real day, and is used when the
+    next date is what it clamps to; otherwise the next date's own day is right.
+    """
+    if first_date and _add_months(next_date, 0, first_date.day) == next_date:
+        return first_date.day
+    return next_date.day
+
+
+def _expand_occurrences(next_date, frequency, start, end, first_date=None):
     """Generate all occurrence dates of a recurring transaction within [start, end].
 
     next_date:  the next scheduled occurrence (from the API)
     frequency:  YNAB frequency string
     start/end:  the monitoring window bounds
+    first_date: the date the schedule started on (from the API), if known
     """
-    # Map YNAB frequency to a delta-generating function.
-    # Each function returns the next date given the current one.
-    DELTAS = {
-        "daily": lambda d: d + timedelta(days=1),
-        "weekly": lambda d: d + timedelta(weeks=1),
-        "everyOtherWeek": lambda d: d + timedelta(weeks=2),
-        "every4Weeks": lambda d: d + timedelta(weeks=4),
-        "monthly": lambda d: _add_months(d, 1),
-        "everyOtherMonth": lambda d: _add_months(d, 2),
-        "every3Months": lambda d: _add_months(d, 3),
-        "every4Months": lambda d: _add_months(d, 4),
-        "twiceAMonth": None,  # special case
-        "twiceAYear": lambda d: _add_months(d, 6),
-        "yearly": lambda d: _add_months(d, 12),
-        "everyOtherYear": lambda d: _add_months(d, 24),
+    # Map YNAB frequency to the step between occurrences, in days or in months.
+    DAYS = {"daily": 1, "weekly": 7, "everyOtherWeek": 14, "every4Weeks": 28}
+    MONTHS = {
+        "monthly": 1,
+        "everyOtherMonth": 2,
+        "every3Months": 3,
+        "every4Months": 4,
+        "twiceAYear": 6,
+        "yearly": 12,
+        "everyOtherYear": 24,
     }
 
-    if frequency == "never" or frequency not in DELTAS:
+    if frequency not in DAYS and frequency not in MONTHS and frequency != "twiceAMonth":
         # One-time transaction — just return it if in range
         if start <= next_date <= end:
             return [next_date]
@@ -617,7 +626,7 @@ def _expand_occurrences(next_date, frequency, start, end):
     if frequency == "twiceAMonth":
         dates = []
         # Generate monthly anchors, then add both the "first" and "second" hit
-        day1 = next_date.day
+        day1 = _anchor_day(next_date, first_date)
         day2 = day1 + 15 if day1 <= 15 else day1 - 15
         d = next_date.replace(day=1)  # start of month
         # Back up one month to make sure we don't miss anything
@@ -633,14 +642,20 @@ def _expand_occurrences(next_date, frequency, start, end):
             d = _add_months(d, 1)
         return sorted(set(dates))
 
-    # General case: walk forward from next_date using the delta function
-    advance = DELTAS[frequency]
+    # General case: walk forward from next_date. Each month-based date is counted from
+    # next_date and clamped on its own, so a short month doesn't move the ones after it.
+    day = _anchor_day(next_date, first_date)
     dates = []
     d = next_date
+    step = 0
     while d <= end:
         if d >= start:
             dates.append(d)
-        d = advance(d)
+        step += 1
+        if frequency in DAYS:
+            d = next_date + timedelta(days=DAYS[frequency] * step)
+        else:
+            d = _add_months(next_date, MONTHS[frequency] * step, day)
     return dates
 
 
@@ -671,12 +686,19 @@ def get_scheduled_transactions(all_scheduled, account_id, end_date):
         next_date = datetime.strptime(
             txn.get("date_next") or txn.get("date_first", ""), "%Y-%m-%d"
         ).date()
+        first_date = (
+            datetime.strptime(txn["date_first"], "%Y-%m-%d").date()
+            if txn.get("date_first")
+            else None
+        )
         frequency = txn.get("frequency", "never")
         amount = milliunits_to_dollars(txn["amount"])
         payee = txn.get("payee_name", "Unknown")
         transfer_account_id = txn.get("transfer_account_id")
 
-        occurrences = _expand_occurrences(next_date, frequency, today, end_date)
+        occurrences = _expand_occurrences(
+            next_date, frequency, today, end_date, first_date
+        )
         for occ_date in occurrences:
             freq_label = f" ({frequency})" if frequency != "never" else ""
             transactions.append(
